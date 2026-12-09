@@ -418,4 +418,50 @@ describe('OperatorDashboard Component Tests (Feature 4)', () => {
       expect.objectContaining({ method: 'PATCH' })
     );
   });
+
+  // TEST-S3-05 (UI) / AC-S3-04: Analytics tab renders KPI cards & top-selling items
+  it('[TEST-S3-05 / AC-S3-04] switches to Analytics tab and renders realized revenue KPIs and top items', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/operator/orders') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: mockOrders }),
+        });
+      }
+      if (url.startsWith('/api/operator/analytics')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              totalRevenue: '145.50',
+              totalOrders: 12,
+              fulfilledOrders: 8,
+              averageOrderValue: '12.13',
+              topItems: [
+                { catalogItemId: 1, itemName: 'Iced Matcha Latte', totalQuantity: 18, totalRevenue: '81.00' },
+              ],
+            },
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+    global.fetch = fetchMock as any;
+
+    render(<OperatorDashboard token={dummyToken} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('#101')).toBeInTheDocument();
+    });
+
+    const analyticsTab = screen.getByRole('button', { name: /analytics/i });
+    fireEvent.click(analyticsTab);
+
+    await waitFor(() => {
+      expect(screen.getByText('$145.50')).toBeInTheDocument();
+      expect(screen.getByText('$12.13')).toBeInTheDocument();
+      expect(screen.getByText('Iced Matcha Latte')).toBeInTheDocument();
+    });
+  });
 });
