@@ -1,9 +1,9 @@
 # System Software Design Specification (System-Level SDS) - QuickOrder
 
-**Document Version:** 2.0.0 (Deliverable 2 — Sprint 2 & Sprint 3 Expansion)  
+**Document Version:** 3.0.0 (Final Delivery — Sprints 1–3 Complete Architecture)  
 **Project:** QuickOrder (Theme 4: E-Commerce or Ordering System)  
 **Authors:** Panyakorn Lohaviboonsap (67070503424), Ivan Luwongsupakit (`@Apuaticguy`)  
-**Status:** Deliverable 2 System Architecture (Issue #36)
+**Status:** Final System Architecture (Issue #52)
 
 ---
 
@@ -136,6 +136,7 @@ erDiagram
 * `paymentReference` (String?, simulated receipt token) *(Sprint 2 F-08)*
 * `paidAt` (DateTime?, timestamp of simulated payment) *(Sprint 2 F-08)*
 * `rejectionReason` (String?, mandatory reason upon operator rejection) *(Sprint 2 F-07)*
+* `isFavorite` (Boolean, default `false` customer favorite flag) *(Sprint 3 F-11)*
 * `readyAt` (DateTime?, timestamp when marked ready for pickup) *(Sprint 3 F-09)*
 * `completedAt` (DateTime?, timestamp when pickup completed) *(Sprint 3 F-09)*
 * `totalAmount` (Decimal, 10, 2 - Authoritative sum calculated by server)
@@ -171,8 +172,8 @@ erDiagram
 1. **Login Screen (`/login`):** Accessible to all; email/password input, client validation, login submit, error alerts on invalid credentials.
 2. **Catalog / Store Screen (`/catalog`):** Grid/list of active catalog items with item cards, stock badges, quantity selectors, and "Add to Order" action.
 3. **Checkout / Order Review Screen (`/checkout`):** Order summary with selected items, server-calculated subtotal preview, and "Confirm & Place Order" button.
-4. **Customer Order History Screen (`/my-orders`):** Lists past orders for current customer with status badges (`SUBMITTED`, `ACCEPTED`, `CANCELLED`, `REJECTED`, `READY_FOR_PICKUP`, `COMPLETED`), payment status (`UNPAID`, `PAID`, `REFUNDED`) with **Pay Now** checkout &amp; receipt metadata, **Cancel Order** control, rejection reasons, timestamps, and expandable line-item snapshots.
-5. **Operator Order Queue &amp; Catalog Screen (`/operator/orders`):** Operator-only dashboard with two tabs: **Order Queue** (accept, reject with reason, mark ready for pickup, complete order, view payment status) and **Manage Catalog** (add items, update unit prices/stock, toggle active visibility).
+4. **Customer Order History Screen (`/my-orders`):** Lists past orders for current customer with status badges (`SUBMITTED`, `ACCEPTED`, `CANCELLED`, `REJECTED`, `READY_FOR_PICKUP`, `COMPLETED`), payment status (`UNPAID`, `PAID`, `REFUNDED`) with **Pay Now** checkout &amp; receipt metadata, **Cancel Order** control, **Favorite** toggle &amp; one-click **Re-Order** button (`F-11`), rejection reasons, timestamps, and expandable line-item snapshots.
+5. **Operator Order Queue, Catalog &amp; Analytics Screen (`/operator/orders`):** Operator-only dashboard with three tabs: **Order Queue** (accept, reject with reason, mark ready for pickup, complete order, view payment status), **Manage Catalog** (add items, update unit prices/stock, toggle active visibility), and **Analytics** (realized revenue KPIs &amp; top selling items filtered by date range, `F-10`).
 
 ### 3.2 UI States Standard
 * **Loading State:** Spinner or animated skeleton showing request in flight.
@@ -220,6 +221,9 @@ erDiagram
 | **Pay Order (F-08)** | `POST /api/orders/:id/pay` | 401 | Conditional | 403 | 403 if Customer $\neq$ `order.userId`; active `UNPAID` only |
 | **Administer Catalog (F-06)** | `POST`/`PATCH /api/operator/catalog*` | 401 | 403 | Allowed | Operator only |
 | **Fulfill Order (F-09)** | `PATCH /api/operator/orders/:id/ready` &amp; `/complete` | 401 | 403 | Allowed | Operator only; sequential transitions |
+| **View Sales Analytics (F-10)** | `GET /api/operator/analytics?from=&to=` | 401 | 403 | Allowed | Operator only; excludes cancelled/rejected/refunded |
+| **Favorite Order (F-11)** | `PATCH /api/orders/:id/favorite` | 401 | Conditional | 403 | 403 if Customer $\neq$ `order.userId`; sets/toggles `isFavorite` |
+| **Quick Re-Order (F-11)** | `POST /api/orders/:id/reorder` | 401 | Conditional | 403 | 403 if Customer $\neq$ `order.userId`; live prices &amp; stock check (`422`) |
 
 ---
 
