@@ -120,6 +120,20 @@ jobs:
           npm run build
 
       # ------------------------------------------------------------------------
+      # 5b. Browser E2E (Playwright against real Express + PostgreSQL)
+      # ------------------------------------------------------------------------
+      - name: Run Browser E2E Suite (Playwright + Live PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://quickorder:quickorder@localhost:5432/quickorder?schema=public
+          JWT_SECRET: test-jwt-secret-ci
+          DEMO_USER_PASSWORD: Password123!
+          PORT: "5001"
+          NODE_ENV: test
+        run: |
+          cd server && npm run build
+          cd ../e2e && npm ci && npx playwright install --with-deps chromium && npm test
+
+      # ------------------------------------------------------------------------
       # 6. Make sure the production image still builds (image is not pushed here)
       # ------------------------------------------------------------------------
       - name: Verify Unified Production Dockerfile Build
