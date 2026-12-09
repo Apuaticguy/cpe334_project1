@@ -3,7 +3,7 @@ import request from 'supertest';
 import { app } from '../src/app.js';
 import { prisma } from '../src/prisma.js';
 import bcrypt from 'bcryptjs';
-import { Role, OrderStatus } from '@prisma/client';
+import { Role, OrderStatus, PaymentStatus } from '@prisma/client';
 
 describe('Feature 3: Customer Order History & Ownership Protection API Tests', () => {
   let customer1Token: string;
@@ -292,5 +292,172 @@ describe('Feature 3: Customer Order History & Ownership Protection API Tests', (
     const dbOrder = await prisma.order.findUnique({ where: { id: targetOrderId } });
     expect(dbOrder!.status).toBe(OrderStatus.SUBMITTED);
     expect((await prisma.catalogItem.findUnique({ where: { id: item.id } }))!.stockQuantity).toBe(stockBefore);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sprint 3 F-11 (Issue #49): Customer Favorite Orders & Quick Re-Order
+  // ---------------------------------------------------------------------------
+
+  // TEST-S3-07 / AC-S3-07, AC-S3-08: Toggle favorite & quick re-order billed at live catalog price
+  it('[TEST-S3-07 / AC-S3-07, AC-S3-08] PATCH /favorite toggles isFavorite and POST /reorder creates new order billed at live catalog prices', async () => {
+    const testItem = await prisma.catalogItem.create({
+      data: {
+        name: `Test Favorite Roast ${Date.now()}`,
+        description: 'F-11 live price re-order test item',
+        unitPrice: 4.5,
+        stockQuantity: 10,
+        isActive: true
+      }
+    });
+
+    const originalOrderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer1Token}`)
+      .send({ items: [{ catalogItemId: testItem.id, quantity: 2 }] });
+    expect(originalOrderRes.status).toBe(201);
+    const originalOrderId = originalOrderRes.body.data.id;
+    expect(originalOrderRes.body.data.totalAmount).toBe('9.00');
+    expect(originalOrderRes.body.data.isFavorite).toBe(false);
+
+    // 1. Non-owner, OPERATOR, unauthenticated, and missing order guards for /favorite
+    expect((await request(app).patch(`/api/orders/${originalOrderId}/favorite`)).status).toBe(401);
+    expect(
+      (
+        await request(app)
+          .patch(`/api/orders/${originalOrderId}/favorite`)
+          .set('Authorization', `Bearer ${customer2Token}`)
+          .send({ isFavorite: true })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .patch(`/api/orders/${originalOrderId}/favorite`)
+          .set('Authorization', `Bearer ${operatorToken}`)
+          .send({ isFavorite: true })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .patch('/api/orders/999999/favorite')
+          .set('Authorization', `Bearer ${customer1Token}`)
+          .send({ isFavorite: true })
+      ).status
+    ).toBe(404);
+
+    // 2. Owning customer marks order as favorite (explicit boolean & omit-body toggle)
+    const favOnRes = await request(app)
+      .patch(`/api/orders/${originalOrderId}/favorite`)
+      .set('Authorization', `Bearer ${customer1Token}`)
+      .send({ isFavorite: true });
+    expect(favOnRes.status).toBe(200);
+    expect(favOnRes.body.success).toBe(true);
+    expect(favOnRes.body.data.isFavorite).toBe(true);
+
+    const dbFav = await prisma.order.findUnique({ where: { id: originalOrderId } });
+    expect(dbFav!.isFavorite).toBe(true);
+
+    const favToggleOff = await request(app)
+      .patch(`/api/orders/${originalOrderId}/favorite`)
+      .set('Authorization', `Bearer ${customer1Token}`);
+    expect(favToggleOff.status).toBe(200);
+    expect(favToggleOff.body.data.isFavorite).toBe(false);
+
+    // 3. Operator raises live catalog price from $4.50 to $5.00
+    await prisma.catalogItem.update({
+      where: { id: testItem.id },
+      data: { unitPrice: 5.0 }
+    });
+
+    // 4. Owning customer triggers POST /reorder -> billed at $5.00 live price ($10.00 total)
+    const reorderRes = await request(app)
+      .post(`/api/orders/${originalOrderId}/reorder`)
+      .set('Authorization', `Bearer ${customer1Token}`);
+    expect(reorderRes.status).toBe(201);
+    expect(reorderRes.body.success).toBe(true);
+    expect(reorderRes.body.data.id).not.toBe(originalOrderId);
+    expect(reorderRes.body.data.status).toBe(OrderStatus.SUBMITTED);
+    expect(reorderRes.body.data.paymentStatus).toBe(PaymentStatus.UNPAID);
+    expect(reorderRes.body.data.totalAmount).toBe('10.00');
+    expect(reorderRes.body.data.items[0].unitPrice).toBe('5.00');
+    expect(reorderRes.body.data.items[0].lineTotal).toBe('10.00');
+
+    // Original order snapshot preserves old $4.50 price & stock decremented 8 -> 6
+    const originalAfter = await prisma.order.findUnique({
+      where: { id: originalOrderId },
+      include: { items: true }
+    });
+    expect(Number(originalAfter!.totalAmount).toFixed(2)).toBe('9.00');
+    expect(Number(originalAfter!.items[0].unitPriceSnapshot).toFixed(2)).toBe('4.50');
+    const itemAfter = await prisma.catalogItem.findUnique({ where: { id: testItem.id } });
+    expect(itemAfter!.stockQuantity).toBe(6);
+
+    // Non-owning customer / operator cannot reorder someone else's order
+    expect(
+      (
+        await request(app)
+          .post(`/api/orders/${originalOrderId}/reorder`)
+          .set('Authorization', `Bearer ${customer2Token}`)
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await request(app)
+          .post(`/api/orders/${originalOrderId}/reorder`)
+          .set('Authorization', `Bearer ${operatorToken}`)
+      ).status
+    ).toBe(403);
+  });
+
+  // TEST-S3-08 / AC-S3-09: Re-order rejects 422 when item is out of stock or inactive
+  it('[TEST-S3-08 / AC-S3-09] POST /api/orders/:id/reorder rejects with 422 when item is out of stock or inactive and writes zero orders', async () => {
+    const limitedItem = await prisma.catalogItem.create({
+      data: {
+        name: `Limited Batch Tea ${Date.now()}`,
+        description: 'Seasonal limited stock item',
+        unitPrice: 4.5,
+        stockQuantity: 3,
+        isActive: true
+      }
+    });
+
+    const firstOrderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer1Token}`)
+      .send({ items: [{ catalogItemId: limitedItem.id, quantity: 2 }] });
+    expect(firstOrderRes.status).toBe(201);
+    const pastOrderId = firstOrderRes.body.data.id;
+
+    // Set remaining stock to 0 (less than quantity 2)
+    await prisma.catalogItem.update({
+      where: { id: limitedItem.id },
+      data: { stockQuantity: 0 }
+    });
+
+    const orderCountBefore = await prisma.order.count({ where: { userId: customer1Id } });
+    const outOfStockRes = await request(app)
+      .post(`/api/orders/${pastOrderId}/reorder`)
+      .set('Authorization', `Bearer ${customer1Token}`);
+
+    expect(outOfStockRes.status).toBe(422);
+    expect(outOfStockRes.body.success).toBe(false);
+    expect(outOfStockRes.body.error.code).toBe('INSUFFICIENT_STOCK');
+    expect(await prisma.order.count({ where: { userId: customer1Id } })).toBe(orderCountBefore);
+
+    // Restore stock >= 2, deactivate item -> ITEM_UNAVAILABLE 422
+    await prisma.catalogItem.update({
+      where: { id: limitedItem.id },
+      data: { stockQuantity: 5, isActive: false }
+    });
+
+    const inactiveRes = await request(app)
+      .post(`/api/orders/${pastOrderId}/reorder`)
+      .set('Authorization', `Bearer ${customer1Token}`);
+
+    expect(inactiveRes.status).toBe(422);
+    expect(inactiveRes.body.success).toBe(false);
+    expect(inactiveRes.body.error.code).toBe('ITEM_UNAVAILABLE');
+    expect(await prisma.order.count({ where: { userId: customer1Id } })).toBe(orderCountBefore);
   });
 });

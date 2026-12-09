@@ -18,6 +18,7 @@ interface OrderRecord {
   readyAt?: string | null;
   completedAt?: string | null;
   rejectionReason?: string | null;
+  isFavorite?: boolean;
   totalAmount: string;
   createdAt: string;
   updatedAt: string;
@@ -36,6 +37,8 @@ export default function OrderHistory({ token, onBrowseCatalog }: OrderHistoryPro
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'danger'; message: string } | null>(null);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [payingId, setPayingId] = useState<number | null>(null);
+  const [favoritingId, setFavoritingId] = useState<number | null>(null);
+  const [reorderingId, setReorderingId] = useState<number | null>(null);
   const [expandedOrderId, setExpandedOrderId] = useState<number | null>(null);
 
   const fetchOrders = async () => {
@@ -122,6 +125,64 @@ export default function OrderHistory({ token, onBrowseCatalog }: OrderHistoryPro
       });
     } finally {
       setPayingId(null);
+    }
+  };
+
+  const handleToggleFavorite = async (order: OrderRecord) => {
+    setFavoritingId(order.id);
+    setActionFeedback(null);
+    try {
+      const nextFavorite = !Boolean(order.isFavorite);
+      const res = await fetch(`/api/orders/${order.id}/favorite`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ isFavorite: nextFavorite })
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || `Failed to update favorite on Order #${order.id}`);
+      }
+      const updatedOrder: OrderRecord = json.data;
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? updatedOrder : o)));
+    } catch (err: any) {
+      setActionFeedback({
+        type: 'danger',
+        message: err.message || `Unable to update favorite on Order #${order.id}`
+      });
+    } finally {
+      setFavoritingId(null);
+    }
+  };
+
+  const handleReorder = async (orderId: number) => {
+    setReorderingId(orderId);
+    setActionFeedback(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/reorder`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || `Failed to re-order Order #${orderId}`);
+      }
+      const newOrder: OrderRecord = json.data;
+      setOrders((prev) => [newOrder, ...prev]);
+      setExpandedOrderId(newOrder.id);
+      setActionFeedback({
+        type: 'success',
+        message: `Re-order placed as Order #${newOrder.id} ($${newOrder.totalAmount}) created at current catalog prices.`
+      });
+    } catch (err: any) {
+      setActionFeedback({
+        type: 'danger',
+        message: err.message || `Unable to re-order Order #${orderId}`
+      });
+    } finally {
+      setReorderingId(null);
     }
   };
 
@@ -241,6 +302,9 @@ export default function OrderHistory({ token, onBrowseCatalog }: OrderHistoryPro
           const formattedDate = new Date(order.createdAt).toLocaleString();
           const isCancelling = cancellingId === order.id;
           const isPaying = payingId === order.id;
+          const isFavoriting = favoritingId === order.id;
+          const isReordering = reorderingId === order.id;
+          const isFav = Boolean(order.isFavorite);
           const canPay =
             order.paymentStatus === 'UNPAID' &&
             (order.status === 'SUBMITTED' || order.status === 'ACCEPTED');
@@ -253,6 +317,19 @@ export default function OrderHistory({ token, onBrowseCatalog }: OrderHistoryPro
                 onClick={() => toggleExpand(order.id)}
               >
                 <div className="d-flex align-items-center gap-3 flex-wrap">
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isFav ? 'btn-warning text-dark' : 'btn-outline-secondary'}`}
+                    aria-label={isFav ? `Unfavorite Order #${order.id}` : `Favorite Order #${order.id}`}
+                    title={isFav ? 'Remove from Favorites' : 'Save as Favorite'}
+                    disabled={isFavoriting}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleFavorite(order);
+                    }}
+                  >
+                    <i className={`bi ${isFav ? 'bi-star-fill' : 'bi-star'}`}></i>
+                  </button>
                   <span className="fw-bold text-dark fs-5">Order #{order.id}</span>
                   {getStatusBadge(order.status)}
                   {getPaymentBadge(order.paymentStatus)}
@@ -261,7 +338,27 @@ export default function OrderHistory({ token, onBrowseCatalog }: OrderHistoryPro
                   </span>
                 </div>
 
-                <div className="d-flex align-items-center gap-2">
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-outline-primary btn-sm fw-semibold"
+                    disabled={isReordering || isPaying || isCancelling}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleReorder(order.id);
+                    }}
+                  >
+                    {isReordering ? (
+                      <>
+                        <span className="spinner-border spinner-border-sm me-1" role="status"></span>
+                        Re-Ordering...
+                      </>
+                    ) : (
+                      <>
+                        <i className="bi bi-arrow-repeat me-1"></i> Re-Order
+                      </>
+                    )}
+                  </button>
                   {canPay && (
                     <button
                       type="button"
