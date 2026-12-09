@@ -44,8 +44,23 @@ export interface OperatorDashboardProps {
   token: string;
 }
 
+interface AnalyticsTopItem {
+  catalogItemId: number;
+  itemName: string;
+  totalQuantity: number;
+  totalRevenue: string;
+}
+
+interface AnalyticsData {
+  totalRevenue: string;
+  totalOrders: number;
+  fulfilledOrders: number;
+  averageOrderValue: string;
+  topItems: AnalyticsTopItem[];
+}
+
 export default function OperatorDashboard({ token }: OperatorDashboardProps) {
-  const [activeSection, setActiveSection] = useState<'orders' | 'catalog'>('orders');
+  const [activeSection, setActiveSection] = useState<'orders' | 'catalog' | 'analytics'>('orders');
   const [orders, setOrders] = useState<OperatorOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +81,13 @@ export default function OperatorDashboard({ token }: OperatorDashboardProps) {
   const [newStock, setNewStock] = useState('');
   const [submittingCatalog, setSubmittingCatalog] = useState(false);
   const [editDrafts, setEditDrafts] = useState<Record<number, { unitPrice: string; stockQuantity: string }>>({});
+
+  // F-10 Sales Analytics state
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   const fetchOrders = async () => {
     setLoading(true);
@@ -115,10 +137,35 @@ export default function OperatorDashboard({ token }: OperatorDashboardProps) {
     }
   };
 
-  const handleSwitchSection = (section: 'orders' | 'catalog') => {
+  const fetchAnalytics = async (from = dateFrom, to = dateTo) => {
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
+    try {
+      const params = new URLSearchParams();
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+      const qs = params.toString();
+      const res = await fetch(`/api/operator/analytics${qs ? `?${qs}` : ''}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || 'Failed to load sales analytics');
+      }
+      setAnalytics(json.data);
+    } catch (err: any) {
+      setAnalyticsError(err.message || 'Failed to load sales analytics');
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  };
+
+  const handleSwitchSection = (section: 'orders' | 'catalog' | 'analytics') => {
     setActiveSection(section);
     if (section === 'catalog') {
       fetchCatalog();
+    } else if (section === 'analytics') {
+      fetchAnalytics();
     }
   };
 
@@ -449,9 +496,126 @@ export default function OperatorDashboard({ token }: OperatorDashboardProps) {
         >
           <i className="bi bi-box-seam me-1"></i> Manage Catalog
         </button>
+        <button
+          type="button"
+          className={`btn btn-sm fw-semibold ${activeSection === 'analytics' ? 'btn-primary' : 'btn-outline-secondary'}`}
+          onClick={() => handleSwitchSection('analytics')}
+        >
+          <i className="bi bi-bar-chart-line me-1"></i> Analytics
+        </button>
       </div>
 
-      {activeSection === 'catalog' ? (
+      {activeSection === 'analytics' ? (
+        <div>
+          <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+            <div>
+              <h3 className="h4 fw-bold mb-1">
+                <i className="bi bi-bar-chart-line me-2 text-primary"></i>Sales Analytics &amp; Reporting
+              </h3>
+              <p className="text-muted small mb-0">
+                Realized revenue and top-selling items (excluding cancelled, rejected, and refunded orders).
+              </p>
+            </div>
+            <div className="d-flex align-items-center gap-2">
+              <input
+                type="date"
+                className="form-control form-control-sm"
+                aria-label="From date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+              />
+              <input
+                type="date"
+                className="form-control form-control-sm"
+                aria-label="To date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-outline-primary btn-sm text-nowrap"
+                onClick={() => fetchAnalytics(dateFrom, dateTo)}
+              >
+                Apply Filter
+              </button>
+            </div>
+          </div>
+
+          {analyticsError && (
+            <div className="alert alert-danger py-2 small" role="alert">
+              {analyticsError}
+            </div>
+          )}
+
+          {analyticsLoading ? (
+            <div className="card shadow-sm border-0 p-4 text-center">
+              <div className="spinner-border text-primary mx-auto mb-2" role="status"></div>
+              <p className="text-muted small mb-0">Computing realized revenue...</p>
+            </div>
+          ) : analytics ? (
+            <>
+              <div className="row g-3 mb-4">
+                <div className="col-6 col-md-3">
+                  <div className="card border-0 shadow-sm p-3 bg-white">
+                    <span className="text-muted small fw-semibold">Total Revenue</span>
+                    <h4 className="fw-bold text-primary mb-0 mt-1">${analytics.totalRevenue}</h4>
+                  </div>
+                </div>
+                <div className="col-6 col-md-3">
+                  <div className="card border-0 shadow-sm p-3 bg-white">
+                    <span className="text-muted small fw-semibold">Realized Orders</span>
+                    <h4 className="fw-bold text-dark mb-0 mt-1">{analytics.totalOrders}</h4>
+                  </div>
+                </div>
+                <div className="col-6 col-md-3">
+                  <div className="card border-0 shadow-sm p-3 bg-white">
+                    <span className="text-muted small fw-semibold">Fulfilled Orders</span>
+                    <h4 className="fw-bold text-success mb-0 mt-1">{analytics.fulfilledOrders}</h4>
+                  </div>
+                </div>
+                <div className="col-6 col-md-3">
+                  <div className="card border-0 shadow-sm p-3 bg-white">
+                    <span className="text-muted small fw-semibold">Average Order Value</span>
+                    <h4 className="fw-bold text-info-emphasis mb-0 mt-1">${analytics.averageOrderValue}</h4>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card border-0 shadow-sm overflow-hidden">
+                <div className="card-header bg-white fw-semibold py-2">Top Selling Items</div>
+                <div className="table-responsive">
+                  <table className="table table-hover align-middle mb-0">
+                    <thead className="table-light">
+                      <tr>
+                        <th>Item Name</th>
+                        <th className="text-center">Total Quantity</th>
+                        <th className="text-end">Total Revenue</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analytics.topItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="text-center py-4 text-muted">
+                            No realized sales in the selected window.
+                          </td>
+                        </tr>
+                      ) : (
+                        analytics.topItems.map((item) => (
+                          <tr key={item.catalogItemId}>
+                            <td className="fw-semibold">{item.itemName}</td>
+                            <td className="text-center">{item.totalQuantity}</td>
+                            <td className="text-end fw-bold text-primary">${item.totalRevenue}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : activeSection === 'catalog' ? (
         <div>
           <div className="d-flex justify-content-between align-items-center mb-3">
             <div>
