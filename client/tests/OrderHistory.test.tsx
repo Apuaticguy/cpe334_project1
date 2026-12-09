@@ -283,4 +283,134 @@ describe('OrderHistory Component Tests', () => {
     );
     expect(screen.queryByRole('button', { name: /pay now/i })).not.toBeInTheDocument();
   });
+
+  // TEST-S3-07 / TEST-S3-08 UI (F-11 / AC-S3-07..09): Favorite toggle, Quick Re-Order, and 422 stock feedback
+  it('[TEST-S3-07 / TEST-S3-08] toggles favorite status, triggers Quick Re-Order, and displays stock conflict errors', async () => {
+    const mockOrders = [
+      {
+        id: 401,
+        status: 'COMPLETED',
+        paymentStatus: 'PAID',
+        paymentReference: 'PAY-401-1795704000000',
+        paidAt: '2026-12-09T10:02:00.000Z',
+        isFavorite: false,
+        totalAmount: '4.50',
+        createdAt: '2026-12-09T10:00:00.000Z',
+        updatedAt: '2026-12-09T10:15:00.000Z',
+        items: [
+          {
+            id: 1,
+            catalogItemId: 1,
+            itemName: 'Iced Matcha Latte',
+            unitPrice: '4.50',
+            quantity: 1,
+            lineTotal: '4.50'
+          }
+        ]
+      }
+    ];
+
+    let reorderCallCount = 0;
+    const fetchMock = vi.fn().mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/orders/my-orders') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: mockOrders })
+        } as Response);
+      }
+      if (url === '/api/orders/401/favorite' && options?.method === 'PATCH') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { ...mockOrders[0], isFavorite: true }
+          })
+        } as Response);
+      }
+      if (url === '/api/orders/401/reorder' && options?.method === 'POST') {
+        reorderCallCount += 1;
+        if (reorderCallCount === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 201,
+            json: async () => ({
+              success: true,
+              data: {
+                id: 402,
+                status: 'SUBMITTED',
+                paymentStatus: 'UNPAID',
+                isFavorite: false,
+                totalAmount: '5.00',
+                createdAt: '2026-12-10T01:00:00.000Z',
+                updatedAt: '2026-12-10T01:00:00.000Z',
+                items: [
+                  {
+                    id: 2,
+                    catalogItemId: 1,
+                    itemName: 'Iced Matcha Latte',
+                    unitPrice: '5.00',
+                    quantity: 1,
+                    lineTotal: '5.00'
+                  }
+                ]
+              }
+            })
+          } as Response);
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 422,
+          json: async () => ({
+            success: false,
+            error: {
+              code: 'INSUFFICIENT_STOCK',
+              message: 'Insufficient stock for "Iced Matcha Latte". Available: 0, Requested: 1'
+            }
+          })
+        } as Response);
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    global.fetch = fetchMock as any;
+
+    render(<OrderHistory token={dummyToken} onBrowseCatalog={() => {}} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Order #401')).toBeInTheDocument();
+    });
+
+    // 1. Toggle favorite star
+    const favBtn = screen.getByRole('button', { name: /favorite order #401/i });
+    fireEvent.click(favBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/orders/401/favorite',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ isFavorite: true })
+        })
+      );
+      expect(screen.getByRole('button', { name: /unfavorite order #401/i })).toBeInTheDocument();
+    });
+
+    // 2. Click Re-Order -> new Order #402 prepended at $5.00 live price
+    const reorderBtn = screen.getByRole('button', { name: /re-order/i });
+    fireEvent.click(reorderBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Order #402')).toBeInTheDocument();
+      expect(screen.getByText(/created at current catalog prices/i)).toBeInTheDocument();
+    });
+
+    // 3. Second Re-Order fails with 422 stock message
+    const reorderBtns = screen.getAllByRole('button', { name: /re-order/i });
+    fireEvent.click(reorderBtns[reorderBtns.length - 1]);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Insufficient stock for "Iced Matcha Latte"/i)).toBeInTheDocument();
+    });
+  });
 });
