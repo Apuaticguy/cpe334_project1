@@ -1,7 +1,7 @@
 # QuickOrder - Campus Pre-Order & Fulfillment System
 
 > **CPE 334 Introduction to Software Engineering in the Age of AI Agents (Semester 1/2026)**  
-> **Project Deliverable 2:** Sprint 2 Completion & Sprint 3 Working Increment  
+> **Project Final Delivery (`v3.0.0-final`):** Complete Integrated Product Across Sprints 1–3  
 > **Assigned Theme:** **Theme 4: E-Commerce or Ordering System**  
 > **Live Cloud Run Deployment:** [`https://quickorder-wcdixtgbxq-as.a.run.app`](https://quickorder-wcdixtgbxq-as.a.run.app)
 
@@ -11,12 +11,12 @@
 
 | Name | Student ID | GitHub Username | Role / Responsibility |
 |---|---|---|---|
-| **Panyakorn Lohaviboonsap** | `67070503424` | [`@Mixkyy`](https://github.com/Mixkyy) | Full-Stack Engineer (Auth, Contracts, `F-06` Catalog Admin, `F-09` Fulfillment) |
-| **Ivan Luwongsupakit** | `67070503449` | [`@Apuaticguy`](https://github.com/Apuaticguy) | Full-Stack Engineer (Catalog, Order Queue, Lab 7 Cancel, `F-07` Reject, `F-08` Payment) |
+| **Panyakorn Lohaviboonsap** | `67070503424` | [`@Mixkyy`](https://github.com/Mixkyy) | Full-Stack Engineer (Auth, Contracts, `F-06` Catalog Admin, `F-09` Fulfillment, `F-11` Favorites/Re-Order, `DEBT-QO-01` Playwright E2E) |
+| **Ivan Luwongsupakit** | `67070503449` | [`@Apuaticguy`](https://github.com/Apuaticguy) | Full-Stack Engineer (Catalog, Order Queue, Lab 7 Cancel, `F-07` Reject, `F-08` Payment, `F-10` Sales Analytics) |
 
 ---
 
-## 2. Project Overview & Current Scope (Deliverable 2)
+## 2. Project Overview & Completed Scope (`v3.0.0`)
 
 QuickOrder is a full-stack campus food and merchandise pre-order and fulfillment kiosk powered by Express, Prisma ORM, PostgreSQL, and React:
 * **Sprint 1 Baseline (`F-01`–`F-05`):** JWT auth with bcrypt password hashing and role guards (`CUSTOMER`, `OPERATOR`), public catalog browsing with cart stock bounds (`DEF-QO-01`), authoritative server-side order creation & price snapshots, customer order history with ownership isolation, and operator queue acceptance (`SUBMITTED -> ACCEPTED`).
@@ -24,9 +24,11 @@ QuickOrder is a full-stack campus food and merchandise pre-order and fulfillment
   * `F-06`: Operator catalog & inventory CRUD (`POST /api/operator/catalog`, `PATCH /api/operator/catalog/:id`) preserving historical order snapshots.
   * `F-07`: Customer self-cancellation (`PATCH /api/orders/:id/cancel`) and operator order rejection with mandatory reason (`PATCH /api/operator/orders/:id/reject`), both with atomic `$transaction` stock restoration.
   * `F-08`: Simulated payment lifecycle (`UNPAID -> PAID -> REFUNDED`) via `POST /api/orders/:id/pay` with atomic refund upon cancel/reject.
-* **Sprint 3 Working Progress (`F-09` Implemented; `F-10`–`F-11` Planned by 13 Dec):**
-  * `F-09` *(Implemented in D2)*: Sequential fulfillment lifecycle (`ACCEPTED -> READY_FOR_PICKUP -> COMPLETED`) with authoritative `readyAt` and `completedAt` timestamps.
-  * `F-10` & `F-11` *(Planned by 13 Dec)*: Operator sales analytics dashboard and customer favorites / quick re-order.
+* **Sprint 3 Completion (`F-09`–`F-11` + `DEBT-QO-01`):**
+  * `F-09`: Sequential fulfillment lifecycle (`ACCEPTED -> READY_FOR_PICKUP -> COMPLETED`) with authoritative `readyAt` and `completedAt` timestamps.
+  * `F-10`: Operator sales analytics dashboard (`GET /api/operator/analytics?from=&to=`) aggregating realized revenue and top items excluding cancelled/rejected/refunded orders.
+  * `F-11`: Customer favorite orders (`PATCH /api/orders/:id/favorite`) and one-click Quick Re-Order (`POST /api/orders/:id/reorder`) billed at live authoritative catalog prices & stock bounds.
+  * `DEBT-QO-01`: Automated Playwright Chromium browser E2E suite (`e2e/`) running against live compiled Express + PostgreSQL in CI.
 
 ---
 
@@ -35,7 +37,7 @@ QuickOrder is a full-stack campus food and merchandise pre-order and fulfillment
 * **Frontend:** React 18, TypeScript, Vite, Bootstrap 5, Bootstrap Icons
 * **Backend:** Node.js 24, Express, TypeScript
 * **Database & ORM:** PostgreSQL 16, Prisma ORM (`server/prisma/migrations/`)
-* **Testing:** Vitest, Supertest, React Testing Library
+* **Testing:** Vitest, Supertest, React Testing Library, Playwright E2E (`e2e/`)
 * **Cloud & CI/CD:** Unified multi-stage Docker, GitHub Actions (`ci-docker.yml`, `deploy.yml`), Google Cloud Run + Cloud SQL + Secret Manager
 
 ---
@@ -102,7 +104,10 @@ cd server && npm run build && npm test
 # 2. Frontend UI component suite & Vite bundle (Vitest + RTL)
 cd client && npm test && npm run build
 
-# 3. Deployment script & live smoke tests
+# 3. Real browser E2E suite (Playwright against Express + PostgreSQL)
+cd e2e && npm ci && npx playwright install --with-deps chromium && npm test
+
+# 4. Deployment script & live smoke tests
 bash deploy/tests/test_deploy_stub.sh
 python3 -m unittest discover -s deploy/tests -p 'test_smoke.py'
 python3 deploy/smoke_test.py https://quickorder-wcdixtgbxq-as.a.run.app
