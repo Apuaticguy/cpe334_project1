@@ -62,6 +62,7 @@ model Order {
   paymentReference String?
   paidAt           DateTime?
   rejectionReason  String?
+  isFavorite       Boolean       @default(false)
   readyAt          DateTime?
   completedAt      DateTime?
   totalAmount      Decimal       @db.Decimal(10, 2)
