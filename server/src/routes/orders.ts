@@ -16,6 +16,7 @@ function formatCustomerOrder(
     readyAt: Date | null;
     completedAt: Date | null;
     rejectionReason: string | null;
+    isFavorite?: boolean;
     totalAmount: Prisma.Decimal;
     createdAt: Date;
     updatedAt: Date;
@@ -40,6 +41,7 @@ function formatCustomerOrder(
     readyAt: order.readyAt ? order.readyAt.toISOString() : null,
     completedAt: order.completedAt ? order.completedAt.toISOString() : null,
     rejectionReason: order.rejectionReason,
+    isFavorite: Boolean(order.isFavorite),
     totalAmount: Number(order.totalAmount).toFixed(2),
     createdAt: order.createdAt.toISOString(),
     updatedAt: order.updatedAt.toISOString(),
@@ -52,6 +54,165 @@ function formatCustomerOrder(
       lineTotal: Number(item.lineTotal).toFixed(2)
     }))
   };
+}
+
+class OrderDomainError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Authoritatively validates active status & live stock, deducts stock atomically,
+ * and persists a new SUBMITTED/UNPAID Order billed at live CatalogItem prices.
+ */
+async function createOrderFromLines(
+  userId: number,
+  lines: Array<{ catalogItemId: number; quantity: number }>
+) {
+  const itemIds = Array.from(new Set(lines.map((i) => i.catalogItemId)));
+  const requestedQtyById = new Map<number, number>();
+  for (const line of lines) {
+    requestedQtyById.set(
+      line.catalogItemId,
+      (requestedQtyById.get(line.catalogItemId) ?? 0) + line.quantity
+    );
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const catalogItems = await tx.catalogItem.findMany({
+      where: { id: { in: itemIds } }
+    });
+    const catalogMap = new Map(catalogItems.map((c) => [c.id, c]));
+
+    for (const [catalogItemId, totalQty] of requestedQtyById.entries()) {
+      const catalogItem = catalogMap.get(catalogItemId);
+      if (!catalogItem || !catalogItem.isActive) {
+        throw new OrderDomainError(
+          422,
+          'ITEM_UNAVAILABLE',
+          `Item ID ${catalogItemId} is unavailable or inactive`
+        );
+      }
+      if (catalogItem.stockQuantity < totalQty) {
+        throw new OrderDomainError(
+          422,
+          'INSUFFICIENT_STOCK',
+          `Insufficient stock for "${catalogItem.name}". Available: ${catalogItem.stockQuantity}, Requested: ${totalQty}`
+        );
+      }
+    }
+
+    let totalAmountDecimal = new Prisma.Decimal(0);
+    const lineItemRecords: {
+      catalogItemId: number;
+      itemNameSnapshot: string;
+      unitPriceSnapshot: Prisma.Decimal;
+      quantity: number;
+      lineTotal: Prisma.Decimal;
+    }[] = [];
+
+    for (const line of lines) {
+      const catalogItem = catalogMap.get(line.catalogItemId)!;
+      const lineTotal = catalogItem.unitPrice.mul(line.quantity);
+      totalAmountDecimal = totalAmountDecimal.add(lineTotal);
+
+      lineItemRecords.push({
+        catalogItemId: catalogItem.id,
+        itemNameSnapshot: catalogItem.name,
+        unitPriceSnapshot: catalogItem.unitPrice,
+        quantity: line.quantity,
+        lineTotal
+      });
+
+      const decremented = await tx.catalogItem.updateMany({
+        where: {
+          id: catalogItem.id,
+          isActive: true,
+          stockQuantity: { gte: line.quantity }
+        },
+        data: { stockQuantity: { decrement: line.quantity } }
+      });
+
+      if (decremented.count !== 1) {
+        throw new OrderDomainError(
+          422,
+          'INSUFFICIENT_STOCK',
+          `Insufficient stock for "${catalogItem.name}"`
+        );
+      }
+    }
+
+    return tx.order.create({
+      data: {
+        userId,
+        status: OrderStatus.SUBMITTED,
+        totalAmount: totalAmountDecimal,
+        items: {
+          create: lineItemRecords.map((record) => ({
+            catalogItemId: record.catalogItemId,
+            itemNameSnapshot: record.itemNameSnapshot,
+            unitPriceSnapshot: record.unitPriceSnapshot,
+            quantity: record.quantity,
+            lineTotal: record.lineTotal
+          }))
+        }
+      },
+      include: { items: true }
+    });
+  });
+}
+
+async function loadOwnedCustomerOrder(
+  req: AuthenticatedRequest,
+  res: Response,
+  actionVerb: string
+) {
+  const userId = req.user?.id;
+  const userRole = req.user?.role;
+  if (!userId) {
+    res.status(401).json({
+      success: false,
+      error: { code: 'UNAUTHORIZED', message: 'Authentication required' }
+    });
+    return null;
+  }
+
+  const orderId = parseInt(req.params.id, 10);
+  if (isNaN(orderId) || orderId <= 0) {
+    res.status(400).json({
+      success: false,
+      error: { code: 'INVALID_ID', message: 'Invalid order ID' }
+    });
+    return null;
+  }
+
+  const existingOrder = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { items: true }
+  });
+
+  if (!existingOrder) {
+    res.status(404).json({
+      success: false,
+      error: { code: 'NOT_FOUND', message: `Order #${orderId} not found` }
+    });
+    return null;
+  }
+
+  if (userRole !== Role.CUSTOMER || existingOrder.userId !== userId) {
+    res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: `Only the owning customer may ${actionVerb} this order` }
+    });
+    return null;
+  }
+
+  return { userId, orderId, existingOrder };
 }
 
 // POST /api/orders - Create a new order with authoritative price calculation
@@ -96,100 +257,20 @@ ordersRouter.post('/', requireAuth, async (req: AuthenticatedRequest, res: Respo
       }
     }
 
-    // Retrieve unique catalog item IDs
-    const itemIds = Array.from(new Set(items.map((i) => i.catalogItemId)));
-
-    // Fetch authoritative catalog items from database
-    const catalogItems = await prisma.catalogItem.findMany({
-      where: { id: { in: itemIds } }
-    });
-
-    const catalogMap = new Map(catalogItems.map((c) => [c.id, c]));
-
-    // Validate existence, active status, and stock
-    for (const line of items) {
-      const catalogItem = catalogMap.get(line.catalogItemId);
-
-      if (!catalogItem || !catalogItem.isActive) {
-        res.status(422).json({
-          success: false,
-          error: { code: 'ITEM_UNAVAILABLE', message: `Item ID ${line.catalogItemId} is unavailable or inactive` }
-        });
-        return;
-      }
-
-      if (catalogItem.stockQuantity < line.quantity) {
-        res.status(422).json({
-          success: false,
-          error: {
-            code: 'INSUFFICIENT_STOCK',
-            message: `Insufficient stock for "${catalogItem.name}". Available: ${catalogItem.stockQuantity}, Requested: ${line.quantity}`
-          }
-        });
-        return;
-      }
-    }
-
-    // Perform atomic transaction: calculate authoritative pricing, persist Order & OrderItems, deduct stock
-    const createdOrder = await prisma.$transaction(async (tx) => {
-      let totalAmountDecimal = new Prisma.Decimal(0);
-      const lineItemRecords: {
-        catalogItemId: number;
-        itemNameSnapshot: string;
-        unitPriceSnapshot: Prisma.Decimal;
-        quantity: number;
-        lineTotal: Prisma.Decimal;
-      }[] = [];
-
-      for (const line of items) {
-        const catalogItem = catalogMap.get(line.catalogItemId)!;
-        const lineTotal = catalogItem.unitPrice.mul(line.quantity);
-        totalAmountDecimal = totalAmountDecimal.add(lineTotal);
-
-        lineItemRecords.push({
-          catalogItemId: catalogItem.id,
-          itemNameSnapshot: catalogItem.name,
-          unitPriceSnapshot: catalogItem.unitPrice,
-          quantity: line.quantity,
-          lineTotal
-        });
-
-        // Deduct inventory
-        await tx.catalogItem.update({
-          where: { id: catalogItem.id },
-          data: { stockQuantity: { decrement: line.quantity } }
-        });
-      }
-
-      // Create Order
-      const order = await tx.order.create({
-        data: {
-          userId,
-          status: OrderStatus.SUBMITTED,
-          totalAmount: totalAmountDecimal,
-          items: {
-            create: lineItemRecords.map((record) => ({
-              catalogItemId: record.catalogItemId,
-              itemNameSnapshot: record.itemNameSnapshot,
-              unitPriceSnapshot: record.unitPriceSnapshot,
-              quantity: record.quantity,
-              lineTotal: record.lineTotal
-            }))
-          }
-        },
-        include: {
-          items: true
-        }
-      });
-
-      return order;
-    });
+    const createdOrder = await createOrderFromLines(userId, items);
 
     res.status(201).json({
       success: true,
       data: formatCustomerOrder(createdOrder)
     });
   } catch (error) {
+    if (error instanceof OrderDomainError) {
+      res.status(error.status).json({
+        success: false,
+        error: { code: error.code, message: error.message }
+      });
+      return;
+    }
     console.error('Order creation error:', error);
     res.status(500).json({
       success: false,
@@ -510,4 +591,75 @@ ordersRouter.post('/:id/pay', requireAuth, async (req: AuthenticatedRequest, res
     });
   }
 });
+
+// PATCH /api/orders/:id/favorite - Toggle or set favorite flag for owning CUSTOMER (F-11)
+ordersRouter.patch('/:id/favorite', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const owned = await loadOwnedCustomerOrder(req, res, 'favorite');
+    if (!owned) return;
+
+    const rawFavorite = req.body?.isFavorite;
+    if (rawFavorite !== undefined && typeof rawFavorite !== 'boolean') {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_INPUT', message: 'isFavorite must be a boolean when provided' }
+      });
+      return;
+    }
+
+    const nextFavorite =
+      typeof rawFavorite === 'boolean' ? rawFavorite : !owned.existingOrder.isFavorite;
+
+    const updatedOrder = await prisma.order.update({
+      where: { id: owned.orderId },
+      data: { isFavorite: nextFavorite },
+      include: { items: true }
+    });
+
+    res.status(200).json({
+      success: true,
+      data: formatCustomerOrder(updatedOrder)
+    });
+  } catch (error) {
+    console.error('Error toggling order favorite:', error);
+    res.status(500).json({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Failed to update favorite status' }
+    });
+  }
+});
+
+// POST /api/orders/:id/reorder - Re-create order from past line quantities at live catalog prices (F-11)
+ordersRouter.post('/:id/reorder', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const owned = await loadOwnedCustomerOrder(req, res, 'reorder');
+    if (!owned) return;
+
+    const lines = owned.existingOrder.items.map((item) => ({
+      catalogItemId: item.catalogItemId,
+      quantity: item.quantity
+    }));
+
+    const createdOrder = await createOrderFromLines(owned.userId, lines);
+
+    res.status(201).json({
+      success: true,
+      data: formatCustomerOrder(createdOrder)
+    });
+  } catch (error) {
+    if (error instanceof OrderDomainError) {
+      res.status(error.status).json({
+        success: false,
+        error: { code: error.code, message: error.message }
+      });
+      return;
+    }
+    console.error('Error re-ordering:', error);
+    res.status(500).json({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Failed to re-order items' }
+    });
+  }
+});
+
 

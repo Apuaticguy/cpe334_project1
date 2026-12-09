@@ -1,10 +1,10 @@
 # Software Requirements Specification (SRS) - QuickOrder
 
-**Document Version:** 2.0.0 (Deliverable 2 — Lab 6/7 Revisions + Sprint 2 & Sprint 3 Contracts)  
+**Document Version:** 3.0.0 (Final Integrated Product — Sprints 1–3 Complete)  
 **Project:** QuickOrder (Theme 4: E-Commerce or Ordering System)  
 **Course:** CPE 334 Software Engineering (Semester 1/2026)  
 **Authors:** Panyakorn Lohaviboonsap (67070503424), Ivan Luwongsupakit (`@Apuaticguy`)  
-**Status:** Deliverable 2 Contract Baseline (Issue #36)
+**Status:** Final Integrated Specification (Issue #52)
 
 ---
 
@@ -63,8 +63,8 @@ Campus food and merchandise kiosks encounter long wait times, inefficient orderi
 * **FR-11 (Operator Order Rejection — Sprint 2 / F-07):** The system shall allow authenticated `OPERATOR` users to reject a `SUBMITTED` order with a mandatory reason (`PATCH /api/operator/orders/:id/reject`), transitioning status to `REJECTED` and restoring inventory.
 * **FR-12 (Simulated Payment Processing — Sprint 2 / F-08):** The system shall track an authoritative simulated payment status (`UNPAID`, `PAID`, `REFUNDED`), transaction reference, and payment timestamp per order (`POST /api/orders/:id/pay`).
 * **FR-13 (Order Fulfillment & Ready-for-Pickup Lifecycle — Sprint 3 / F-09):** The system shall allow operators to advance `ACCEPTED` orders to `READY_FOR_PICKUP` and then to `COMPLETED`, recording server timestamps (`readyAt`, `completedAt`).
-* **FR-14 (Sales Analytics & Reporting Dashboard — Sprint 3 / F-10, Planned):** The system shall provide operators with aggregated realized revenue, order counts, and top-selling item breakdowns excluding cancelled/rejected orders.
-* **FR-15 (Customer Favorite Orders & Quick Re-Order — Sprint 3 / F-11, Planned):** The system shall allow customers to favorite orders and duplicate past orders at current authoritative catalog prices and stock limits.
+* **FR-14 (Sales Analytics & Reporting Dashboard — Sprint 3 / F-10):** The system shall provide operators with aggregated realized revenue, order counts, and top-selling item breakdowns excluding cancelled/rejected/refunded orders.
+* **FR-15 (Customer Favorite Orders & Quick Re-Order — Sprint 3 / F-11):** The system shall allow customers to favorite orders and duplicate past orders at current authoritative catalog prices and stock limits.
 
 ---
 
@@ -81,8 +81,8 @@ Campus food and merchandise kiosks encounter long wait times, inefficient orderi
 * **BR-09 (Mandatory Rejection Reason & Atomic Refund/Stock Restore — Sprint 2 / F-07):** Only `OPERATOR` users may reject orders in `SUBMITTED` state, and a non-whitespace `rejectionReason` MUST be provided (`400 Bad Request` otherwise). Rejection atomically restores `stockQuantity` and refunds any `PAID` order.
 * **BR-10 (Authoritative Payment & Refund State Guard — Sprint 2 / F-08):** Orders initialize as `UNPAID`. Only the owning `CUSTOMER` may mark an active (`SUBMITTED` or `ACCEPTED`) `UNPAID` order as `PAID`. Cancelling or rejecting a `PAID` order atomically transitions `paymentStatus` to `REFUNDED`.
 * **BR-11 (Strict Sequential Fulfillment Transitions — Sprint 3 / F-09):** Orders may only enter `READY_FOR_PICKUP` from `ACCEPTED`, and `COMPLETED` from `READY_FOR_PICKUP`. State skips reject with `409 Conflict`.
-* **BR-12 (Realized Revenue Aggregation — Sprint 3 / F-10, Planned):** Analytics revenue totals MUST exclude `CANCELLED`, `REJECTED`, and `REFUNDED` orders.
-* **BR-13 (Re-Order Live Price & Stock Enforcement — Sprint 3 / F-11, Planned):** Re-ordering a historical order MUST re-price items using live `CatalogItem.unitPrice` and enforce live `stockQuantity` availability (`FR-03`, `BR-03`).
+* **BR-12 (Realized Revenue Aggregation — Sprint 3 / F-10):** Analytics revenue totals MUST exclude `CANCELLED`, `REJECTED`, and `REFUNDED` orders.
+* **BR-13 (Re-Order Live Price & Stock Enforcement — Sprint 3 / F-11):** Re-ordering a historical order MUST re-price items using live `CatalogItem.unitPrice` and enforce live `stockQuantity` availability (`FR-03`, `BR-03`).
 * **BR-14 (UI Cart Quantity Cap — Lab 6 `DEF-QO-01`):** Client quantity selectors MUST clamp cart quantities to `item.stockQuantity` and disable the `+` control when `currentQty >= item.stockQuantity`.
 
 ---

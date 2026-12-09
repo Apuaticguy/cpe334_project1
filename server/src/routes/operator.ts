@@ -591,3 +591,122 @@ operatorRouter.patch('/catalog/:id', async (req: AuthenticatedRequest, res: Resp
     });
   }
 });
+
+// GET /api/operator/analytics - Sales analytics & realized revenue excluding cancelled/rejected/refunded (F-10)
+operatorRouter.get('/analytics', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawFrom = typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : undefined;
+    const rawTo = typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : undefined;
+
+    let fromDate: Date | undefined;
+    let toDate: Date | undefined;
+
+    if (rawFrom) {
+      const parsed = Date.parse(rawFrom);
+      if (isNaN(parsed)) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_INPUT', message: 'Invalid "from" date parameter' },
+        });
+        return;
+      }
+      fromDate = new Date(parsed);
+    }
+
+    if (rawTo) {
+      const normalized = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? `${rawTo}T23:59:59.999Z` : rawTo;
+      const parsed = Date.parse(normalized);
+      if (isNaN(parsed)) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_INPUT', message: 'Invalid "to" date parameter' },
+        });
+        return;
+      }
+      toDate = new Date(parsed);
+    }
+
+    if (fromDate && toDate && fromDate > toDate) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_INPUT', message: '"from" date must be earlier than or equal to "to" date' },
+      });
+      return;
+    }
+
+    const createdAtFilter: Prisma.DateTimeFilter | undefined =
+      fromDate || toDate
+        ? {
+            ...(fromDate ? { gte: fromDate } : {}),
+            ...(toDate ? { lte: toDate } : {}),
+          }
+        : undefined;
+
+    const realizedOrders = await prisma.order.findMany({
+      where: {
+        status: { notIn: [OrderStatus.CANCELLED, OrderStatus.REJECTED] },
+        paymentStatus: { not: PaymentStatus.REFUNDED },
+        ...(createdAtFilter ? { createdAt: createdAtFilter } : {}),
+      },
+      include: { items: true },
+    });
+
+    let totalRevenueNum = 0;
+    let fulfilledOrders = 0;
+    const itemStats = new Map<
+      number,
+      { catalogItemId: number; itemName: string; totalQuantity: number; totalRevenueNum: number }
+    >();
+
+    for (const order of realizedOrders) {
+      totalRevenueNum += Number(order.totalAmount);
+      if (order.status === OrderStatus.COMPLETED) {
+        fulfilledOrders += 1;
+      }
+      for (const item of order.items) {
+        const existing = itemStats.get(item.catalogItemId);
+        const lineRev = Number(item.lineTotal);
+        if (existing) {
+          existing.totalQuantity += item.quantity;
+          existing.totalRevenueNum += lineRev;
+        } else {
+          itemStats.set(item.catalogItemId, {
+            catalogItemId: item.catalogItemId,
+            itemName: item.itemNameSnapshot,
+            totalQuantity: item.quantity,
+            totalRevenueNum: lineRev,
+          });
+        }
+      }
+    }
+
+    const totalOrders = realizedOrders.length;
+    const averageOrderValue = totalOrders > 0 ? (totalRevenueNum / totalOrders).toFixed(2) : '0.00';
+
+    const topItems = Array.from(itemStats.values())
+      .sort((a, b) => b.totalRevenueNum - a.totalRevenueNum || b.totalQuantity - a.totalQuantity)
+      .map((entry) => ({
+        catalogItemId: entry.catalogItemId,
+        itemName: entry.itemName,
+        totalQuantity: entry.totalQuantity,
+        totalRevenue: entry.totalRevenueNum.toFixed(2),
+      }));
+
+    res.status(200).json({
+      success: true,
+      data: {
+        totalRevenue: totalRevenueNum.toFixed(2),
+        totalOrders,
+        fulfilledOrders,
+        averageOrderValue,
+        topItems,
+      },
+    });
+  } catch (error) {
+    console.error('Error computing sales analytics:', error);
+    res.status(500).json({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Failed to compute sales analytics' },
+    });
+  }
+});
